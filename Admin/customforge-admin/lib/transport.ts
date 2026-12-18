@@ -1,5 +1,6 @@
 import { useAuthStore } from './auth-store';
 import { createSessionCoordinator, withSessionLock } from './session-sync';
+import { fetchWithReadRetry } from './retryable-fetch';
 
 // Keep browser session and CSRF cookies on the admin's origin. Next forwards these
 // paths using API_BACKEND_URL; legacy public API URLs can point at a different site.
@@ -38,12 +39,15 @@ async function send(url: string, options: RequestInit, auth: boolean): Promise<R
   if (auth && state.accessToken) headers.set('Authorization', `Bearer ${state.accessToken}`);
   if (auth && state.twoFactorToken) headers.set('X-2FA-Token', state.twoFactorToken);
   if (!['GET', 'HEAD', 'OPTIONS'].includes(options.method || 'GET')) {
-    const csrf = await fetch(`${API_BASE}/auth/csrf-token`, { credentials: 'include', cache: 'no-store', signal: options.signal || AbortSignal.timeout(30_000) });
+    const csrf = await fetchWithReadRetry(`${API_BASE}/auth/csrf-token`, { credentials: 'include', cache: 'no-store', ...(options.signal ? { signal: options.signal } : {}) });
     if (!csrf.ok) throw new ApiError('Unable to secure this request. Please retry.', csrf.status);
     const payload = await csrf.json();
     headers.set('X-CSRF-Token', payload.data.csrfToken);
   }
-  return fetch(url, { ...options, headers, credentials: 'include', cache: 'no-store', signal: options.signal || AbortSignal.timeout(30_000) });
+  const request={ ...options, headers, credentials: 'include' as const, cache: 'no-store' as const, signal: options.signal || AbortSignal.timeout(30_000) };
+  return options.method === 'GET' || !options.method
+    ? fetchWithReadRetry(url, { ...request, signal: options.signal })
+    : fetch(url, request);
 }
 
 export async function request(url: string, options: RequestInit = {}, auth = true, internal: { skipLock?: boolean; skipRefresh?: boolean } = {}): Promise<Response> {

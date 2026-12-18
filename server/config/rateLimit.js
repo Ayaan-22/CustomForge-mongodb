@@ -3,42 +3,80 @@
 import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import { createHash } from 'node:crypto';
+import { createClient } from 'redis';
+import { RedisStore } from 'rate-limit-redis';
 import { logger } from "../middleware/logger.js";
 import AppError from "../utils/appError.js";
 
 dotenv.config();
 
 let redisClient = null;
-let RedisStore = null;
+let redisConnectPromise = null;
+let redisRetryTimer = null;
+let redisRetryAttempt = 0;
+let shuttingDown = false;
 const withStoreDeadline = operation => new Promise((resolve, reject) => {
   const timer = setTimeout(() => {
     // Redis command abort options stop queued commands, but the installed client
     // removes them once bytes are written. Close a blackholed connection so
     // in-flight commands cannot leave HTTP requests or startup waiting forever.
     try { redisClient?.destroy(); } catch {}
+    if (!shuttingDown) void connectRateLimitStore();
     reject(new Error("Shared rate-limit store deadline exceeded"));
   }, 5000);
   Promise.resolve().then(operation).then(resolve, reject).finally(() => clearTimeout(timer));
 });
 if (process.env.REDIS_URL) {
-  const [redis, store] = await Promise.all([import("redis"), import("rate-limit-redis")]);
-  RedisStore = store.RedisStore;
   try {
-    redisClient = redis.createClient({
+    redisClient = createClient({
       url: process.env.REDIS_URL,
       disableOfflineQueue: true,
-      socket: { connectTimeout: 5000, reconnectStrategy: false },
+      socket: {
+        connectTimeout: 5000,
+        reconnectStrategy: retries => Math.min(1000 * 2 ** Math.min(retries, 5), 30000),
+      },
     });
   } catch {
     throw new Error("REDIS_URL must be a valid redis:// or rediss:// connection URL. Omit REDIS_URL for single-process local development.");
   }
-  redisClient.on("error", () => logger.error("Rate-limit Redis connection error"));
-  // Fail startup rather than silently weakening limits on a configured shared store.
-  try { await withStoreDeadline(() => redisClient.connect()); }
-  catch { throw new Error("Configured shared rate-limit store could not connect"); }
+  redisClient.on("error", error => logger.error("Rate-limit Redis connection error", { message: error.message }));
+  redisClient.on("ready", () => {
+    redisRetryAttempt = 0;
+    logger.info("Rate-limit Redis store is ready");
+  });
+  redisClient.on("reconnecting", () => logger.warn("Rate-limit Redis is reconnecting"));
 } else if (process.env.NODE_ENV === "production") {
   logger.warn("Rate limits use process memory. Configure REDIS_URL before running multiple API processes or replicas.");
 }
+
+// Redis is optional for a single API process. If configured, begin connecting
+// after the HTTP listener is up and keep the store fail-closed until it recovers.
+export const connectRateLimitStore = () => {
+  if (!redisClient || redisClient.isReady || shuttingDown) return Promise.resolve();
+  if (redisConnectPromise) return redisConnectPromise;
+  redisConnectPromise = (async () => {
+    try {
+      if (!redisClient.isOpen) await redisClient.connect();
+    } catch (error) {
+      redisRetryAttempt += 1;
+      const delayMs = Math.min(1000 * 2 ** Math.min(redisRetryAttempt - 1, 5), 30000);
+      logger.warn("Rate-limit Redis is unavailable; protected requests will fail closed while reconnecting", {
+        attempt: redisRetryAttempt,
+        retryInMs: delayMs,
+        message: error.message,
+      });
+      if (!shuttingDown && !redisRetryTimer) {
+        redisRetryTimer = setTimeout(() => {
+          redisRetryTimer = null;
+          void connectRateLimitStore();
+        }, delayMs).unref();
+      }
+    }
+  })().finally(() => { redisConnectPromise = null; });
+  return redisConnectPromise;
+};
+
+export const isRateLimitStoreReady = () => !redisClient || redisClient.isReady;
 
 const limiterStore = tag => {
   if (!redisClient) return undefined;
@@ -55,7 +93,11 @@ const limiterStore = tag => {
 };
 
 export const closeRateLimitStore = async () => {
-  if (redisClient?.isOpen) await withStoreDeadline(() => redisClient.quit());
+  shuttingDown = true;
+  if (redisRetryTimer) clearTimeout(redisRetryTimer);
+  redisRetryTimer = null;
+  if (redisClient?.isReady) await withStoreDeadline(() => redisClient.quit());
+  else redisClient?.destroy();
 };
 
 /* ----------------------------- Helper Functions ----------------------------- */

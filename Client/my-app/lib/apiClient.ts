@@ -1,6 +1,7 @@
 import type { User } from "./types";
 import { getAccessToken, useAuthStore } from "./auth-store";
 import { createSessionCoordinator, withSessionLock } from "./session-sync";
+import { fetchWithReadRetry } from "./retryable-fetch";
 
 export type ApiError = {
   message: string;
@@ -146,10 +147,10 @@ async function refreshAccessToken(): Promise<{ token: string; user: User }> {
 // Always obtain a token for the current cookie binding; never cache it indefinitely.
 async function getCsrfToken(signal?: AbortSignal): Promise<string | null> {
   try {
-    const res = await fetch(buildUrl("/auth/csrf-token"), {
+    const res = await fetchWithReadRetry(buildUrl("/auth/csrf-token"), {
       cache: "no-store",
       method: "GET",
-      signal: signal || AbortSignal.timeout(30_000),
+      ...(signal ? { signal } : {}),
       credentials: "include",
       headers: {
         Accept: "application/json",
@@ -222,7 +223,7 @@ export async function apiFetch<T = unknown>(
   }
 
   try {
-    const res = await fetch(url, {
+    const requestInit: RequestInit = {
       method,
       credentials: "include", // Always include cookies for refresh token
       headers: finalHeaders,
@@ -232,11 +233,12 @@ export async function apiFetch<T = unknown>(
           : isForm
             ? (body as FormData)
             : JSON.stringify(body ?? {}),
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-        : AbortSignal.timeout(30_000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
       cache: "no-store",
-    });
+    };
+    const res = method === "GET"
+      ? await fetchWithReadRetry(url, { ...requestInit, signal })
+      : await fetch(url, requestInit);
 
     const payload = await parseJsonSafe(res);
 

@@ -46,6 +46,16 @@ async function add(client,quantity=1){return write(client,'post','/cart/add',{pr
 async function checkout(client,key='checkout-test-key'){return write(client,'post','/orders',{shippingAddress:address,paymentMethod:'cod',idempotencyKey:key});}
 
 describe('MongoDB customer and commerce contracts',()=>{
+  it('keeps process health live while readiness and data routes fail closed during startup',async()=>{
+    app.locals.startupReady=false;
+    try{
+      expect((await request(app).get('/healthz')).status).toBe(200);
+      expect((await request(app).get('/readyz')).status).toBe(503);
+      const unavailable=await request(app).get('/api/v1/products');
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers['retry-after']).toBe('5');
+    }finally{app.locals.startupReady=true;}
+  });
   it('serves a ready API and a public catalog with ObjectId IDs',async()=>{
     expect((await request(app).get('/api/v1/health')).status).toBe(200);
     const response=await request(app).get('/api/v1/products');

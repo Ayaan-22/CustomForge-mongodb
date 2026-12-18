@@ -5,6 +5,7 @@ import { AuthProvider } from "@/lib/auth-context";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { useState } from "react";
 import { retryQuery } from "@/lib/query-result";
+import { ApiConnectionStatus } from "@/components/api-connection-status";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
@@ -23,6 +24,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
+      <ApiConnectionStatus />
       <AuthProvider>
         <ErrorBoundary>{children}</ErrorBoundary>
       </AuthProvider>

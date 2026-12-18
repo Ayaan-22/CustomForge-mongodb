@@ -11,6 +11,19 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 describe('admin API security transport', () => {
+  it('retries temporary GET gateway failures with a bounded retry',async()=>{
+    let calls=0;
+    vi.stubGlobal('fetch',vi.fn(async()=>++calls===1?json({message:'Starting'},503):json({data:[]})));
+    const response=await request('/api/v1/admin/orders');
+    expect(response.status).toBe(200);
+    expect(calls).toBe(2);
+  });
+  it('never replays an admin mutation after a temporary gateway failure',async()=>{
+    let writes=0;
+    vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.endsWith('/csrf-token')?json({data:{csrfToken:'current'}}):(writes++,json({message:'Starting'},503))));
+    await expect(request('/api/v1/admin/orders',{method:'POST',body:'{}'})).rejects.toMatchObject({status:503});
+    expect(writes).toBe(1);
+  });
   it.each([409,503])('preserves the session when logout fails with %s',async status=>{
     vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.endsWith('/csrf-token')?json({data:{csrfToken:'current'}}):json({message:'Logout not completed'},status)));
     await expect(request('/api/v1/auth/logout',{method:'POST'},false)).rejects.toMatchObject({status});

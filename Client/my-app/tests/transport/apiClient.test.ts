@@ -32,6 +32,31 @@ afterEach(() => {
 });
 
 describe("same-origin storefront transport", () => {
+  it("retries temporary GET gateway failures with a bounded retry", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      calls++;
+      return calls === 1
+        ? new Response(JSON.stringify({ message: "Starting" }), { status: 503 })
+        : json({ data: [{ id: "ready" }] });
+    }));
+    const result = await apiFetch("/products", { skipAuth: true });
+    expect(result.status).toBe(200);
+    expect(calls).toBe(2);
+  });
+
+  it("never replays a write after a temporary gateway failure", async () => {
+    let writes = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/csrf-token")) return json({ data: { csrfToken: "current" } });
+      writes++;
+      return json({ message: "Starting" }, 503);
+    }));
+    const result = await apiFetch("/orders", { method: "POST", skipAuth: true });
+    expect(result.status).toBe(503);
+    expect(writes).toBe(1);
+  });
+
   it.each(["http://127.0.0.1:3001", "http://localhost:3001"])(
     "keeps CSRF bootstrap, sign-in and session restoration on %s despite a legacy direct API base",
     async (origin) => {

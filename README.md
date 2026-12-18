@@ -41,7 +41,25 @@ npm run dev:configured
 
 Configured development uses storefront port 3000, admin port 3001, and API port 5000 by default. Set `CLIENT_URL`, `ADMIN_URL`, and frontend `API_BACKEND_URL` consistently when using other origins. Both Next applications proxy `/api/v1` to Express; browser access tokens stay in memory, while refresh sessions use HTTP-only cookies.
 
-For production, build each frontend, run its `npm start` command, and run `npm start` in `server`. Set `NODE_ENV=production`, distinct strong `JWT_SECRET` and `CSRF_SECRET`, exact HTTPS frontend origins, an appropriate `TRUST_PROXY`, and verified external integration credentials. Use a shared Redis rate-limit store before running multiple API replicas.
+For production, use the included [Render Blueprint](render.yaml) or configure the same three Node web services manually. Set `NODE_ENV=production`, distinct strong `JWT_SECRET` and `CSRF_SECRET`, exact HTTPS frontend origins, an appropriate `TRUST_PROXY`, and verified external integration credentials. The API listens on Render's `PORT` at `0.0.0.0`; each service exposes `/healthz` for process health. The API also exposes `/readyz` and `/api/v1/health` for MongoDB readiness. Configure Render's health check to `/healthz`, so a temporary database outage does not cause a restart loop. API data routes return HTTP 503 with `Retry-After` until MongoDB is ready again. Use a shared Redis rate-limit store before running multiple API replicas.
+
+### Render deployment
+
+The Blueprint creates separate Free web services for the API, storefront, and admin. In the Blueprint setup prompts, enter these exact origins (or your custom HTTPS domains):
+
+| Service variable | Value |
+| --- | --- |
+| API `MONGO_URI` | Existing MongoDB Atlas replica-set connection string |
+| API `CLIENT_URL` | `https://customforge-mongodb-storefront.onrender.com` |
+| API `ADMIN_URL` | `https://customforge-mongodb-admin.onrender.com` |
+| Storefront `API_BACKEND_URL` | `https://customforge-mongodb-api.onrender.com` |
+| Admin `API_BACKEND_URL` | `https://customforge-mongodb-api.onrender.com` |
+
+If Render assigned a different `onrender.com` hostname, use the actual service URL. The two frontend values are read at build time, so changing `API_BACKEND_URL` requires a frontend redeploy. Keep the generated `JWT_SECRET` and `CSRF_SECRET` values stable across deploys. Add optional mail, Stripe, and Cloudinary credentials in the API service's Render environment only when those features are configured. Do not set `REDIS_URL` for this single-instance deployment; without it, rate limits use process memory. Add Redis before scaling the API to multiple instances.
+
+The services bind to Render's assigned `PORT` and `0.0.0.0`. Render Free services sleep after 15 minutes without inbound traffic and take about a minute to start on the next request; that first visit can still be slow. The API now binds before attempting database initialization, retries transient MongoDB startup failures, and reconnects after a dropped connection. Storefront and admin GET requests retry temporary gateway/service errors with bounded exponential backoff. Writes are never automatically replayed. No uptime-ping service is required or included.
+
+For manual service setup, use root directories `server`, `Client/my-app`, and `Admin/customforge-admin`. Use `npm ci` to build the API and `npm start` to run it. For each frontend, use `npm ci && npm run build` and start with `npm start -- --hostname 0.0.0.0 --port $PORT`. Set health check path `/healthz` on all three services. Keep all three in the same Render region.
 
 ## Checks
 
